@@ -1,0 +1,242 @@
+name: Build Companion
+
+# Builds EdgeTX Companion for Apple silicon from an EdgeTX repository, with the
+# simulator modules of every radio in its fw.json, publishes the DMG as a
+# release of this tap and points Casks/edgetx-companion.rb at it.
+#
+# The build reuses the EdgeTX repository's own composite actions, so the
+# source is checked out at the workspace root.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: 'EdgeTX repository'
+        required: true
+        default: 'jlab13/edgetx'
+      ref:
+        description: 'Branch, tag or commit'
+        required: true
+        default: 'feat/cpn-color-scheme'
+      publish:
+        description: 'Publish a release and update the cask'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-companion
+  cancel-in-progress: false
+
+env:
+  # WASM module groups, one runner each (as in EdgeTX's wasm_modules.yml)
+  GROUPS_COUNT: 9
+
+jobs:
+  source:
+    name: Resolve source
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      short: ${{ steps.source.outputs.short }}
+      version: ${{ steps.source.outputs.version }}
+      groups: ${{ steps.groups.outputs.groups }}
+    steps:
+      - name: Check out EdgeTX
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+
+      # Every later job builds this exact commit, even if the branch moves
+      - name: Resolve commit and version
+        id: source
+        shell: bash
+        run: |
+          sha=$(git rev-parse HEAD)
+          major=$(sed -nE 's/^set\(VERSION_MAJOR "([0-9]+)"\)$/\1/p' CMakeLists.txt)
+          minor=$(sed -nE 's/^set\(VERSION_MINOR "([0-9]+)"\)$/\1/p' CMakeLists.txt)
+          revision=$(sed -nE 's/^set\(VERSION_REVISION "([0-9]+)"\)$/\1/p' CMakeLists.txt)
+          if [[ -z "$major" || -z "$minor" || -z "$revision" ]]; then
+            echo "::error::Could not read the version from CMakeLists.txt"
+            exit 1
+          fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "short=${sha:0:7}" >> "$GITHUB_OUTPUT"
+          echo "version=${major}.${minor}.${revision}-${sha:0:7}" >> "$GITHUB_OUTPUT"
+          echo "Building ${{ inputs.repository }}@${sha} as ${major}.${minor}.${revision}-${sha:0:7}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Split fw.json targets into groups
+        id: groups
+        shell: bash
+        run: |
+          groups=$(jq -c --argjson n "${GROUPS_COUNT}" '
+            [.targets[][1] | rtrimstr("-")] as $t
+            | [range($n) as $i
+               | {id: "group-\($i + 1)",
+                  target: [range($i; $t | length; $n) as $j | $t[$j]]}]
+            | map(select(.target | length > 0))
+          ' fw.json)
+          echo "groups=${groups}" >> "$GITHUB_OUTPUT"
+
+  modules:
+    name: WASM Modules (${{ matrix.group.id }})
+    needs: source
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        group: ${{ fromJSON(needs.source.outputs.groups) }}
+    steps:
+      - name: Check out EdgeTX
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ needs.source.outputs.sha }}
+          submodules: true
+
+      - name: Setup Python Dependencies
+        uses: ./.github/actions/python_dependencies
+
+      - name: Setup WASI SDK
+        uses: ./.github/actions/wasi_sdk
+        with:
+          arch: x86_64-linux
+
+      - name: Build modules
+        shell: bash
+        env:
+          FLAVOR: ${{ join(matrix.group.target, ';') }}
+          CMAKE_BUILD_TYPE: 'Release'
+        run: |
+          mkdir output && \
+          tools/build-wasm-modules.sh "$(pwd)" "$(pwd)/output/"
+
+      - name: Archive modules
+        uses: actions/upload-artifact@v7
+        with:
+          name: wasm-modules-${{ matrix.group.id }}
+          path: ${{ github.workspace }}/output
+          if-no-files-found: error
+          retention-days: 3
+
+  companion:
+    name: macOS Companion (arm64)
+    needs: [source, modules]
+    runs-on: macos-15
+    env:
+      CMAKE_OSX_ARCHITECTURES: 'arm64'
+      CMAKE_OSX_DEPLOYMENT_TARGET: '12.0'
+      EDGETX_VERSION_SUFFIX: ${{ needs.source.outputs.short }}
+    steps:
+      - name: Check out EdgeTX
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ needs.source.outputs.sha }}
+          submodules: recursive
+
+      - name: Download WASM modules
+        uses: actions/download-artifact@v8
+        with:
+          pattern: wasm-modules-*
+          path: wasm-modules
+          merge-multiple: true
+
+      - name: Setup and Build
+        uses: ./.github/actions/build_companion
+        with:
+          os: 'macos'
+          qt-arch: 'clang_64'
+
+      - name: Check the bundle
+        shell: bash
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          dmgs=(output/*.dmg)
+          [[ ${#dmgs[@]} -eq 1 && -f "${dmgs[0]}" ]] || { echo "::error::Expected one DMG in output/"; ls -la output; exit 1; }
+          mnt=$(mktemp -d)
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "${dmgs[0]}"
+          app=$(find "$mnt" -maxdepth 1 -name 'EdgeTX Companion *.app' | head -n1)
+          exe="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          archs=$(lipo -archs "$exe")
+          modules=$(find "$app" -name '*.wasm' | wc -l | tr -d ' ')
+          radios=$(jq '[.targets[]] | length' fw.json)
+          echo "App: $(basename "$app"), archs: ${archs}, WASM modules: ${modules} of ${radios} radios"
+          echo "$(basename "$app"): ${archs}, ${modules} simulator modules" >> "$GITHUB_STEP_SUMMARY"
+          codesign --verify --deep --strict "$app"
+          hdiutil detach -quiet "$mnt"
+          [[ "$archs" == "arm64" ]] || { echo "::error::Expected an arm64 binary, got: ${archs}"; exit 1; }
+          [[ "$modules" -gt 0 ]] || { echo "::error::No simulator modules in the bundle"; exit 1; }
+          mkdir -p release
+          mv "${dmgs[0]}" "release/edgetx-companion-${VERSION}-arm64.dmg"
+
+      - name: Archive DMG
+        uses: actions/upload-artifact@v7
+        with:
+          name: edgetx-companion-${{ needs.source.outputs.version }}-arm64
+          path: release/*.dmg
+          if-no-files-found: error
+          retention-days: 15
+
+  release:
+    name: Release and cask
+    needs: [source, companion]
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the tap
+        uses: actions/checkout@v7
+
+      - name: Download DMG
+        uses: actions/download-artifact@v8
+        with:
+          name: edgetx-companion-${{ needs.source.outputs.version }}-arm64
+          path: release
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.source.outputs.version }}
+          SOURCE_REPO: ${{ inputs.repository }}
+          SOURCE_REF: ${{ inputs.ref }}
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+        run: |
+          tag="v${VERSION}"
+          dmg="release/edgetx-companion-${VERSION}-arm64.dmg"
+          notes="EdgeTX Companion for Apple silicon (arm64, macOS 12+), with the simulators of every radio.
+
+          Built from [${SOURCE_REPO}@${SOURCE_REF}](https://github.com/${SOURCE_REPO}/tree/${SOURCE_SHA}) (${SOURCE_SHA}).
+
+          \`\`\`sh
+          brew install --cask jlab13/edgetx/edgetx-companion
+          \`\`\`"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$dmg" --clobber
+          else
+            gh release create "$tag" "$dmg" --target "$GITHUB_SHA" \
+              --title "EdgeTX Companion ${VERSION}" --notes "$notes"
+          fi
+
+      - name: Update the cask
+        shell: bash
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          sha=$(sha256sum "release/edgetx-companion-${VERSION}-arm64.dmg" | cut -d' ' -f1)
+          sed -i -e "s/^  version \".*\"/  version \"${VERSION}\"/" \
+                 -e "s/^  sha256 \".*\"/  sha256 \"${sha}\"/" Casks/edgetx-companion.rb
+          if git diff --quiet; then
+            echo "Cask already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -am "Cask: EdgeTX Companion ${VERSION}"
+          git push -q origin HEAD
+          echo "Cask: ${VERSION}, sha256 ${sha}" >> "$GITHUB_STEP_SUMMARY"
