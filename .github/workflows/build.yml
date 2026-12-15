@@ -22,6 +22,14 @@ on:
         description: 'Publish a release and update the cask'
         type: boolean
         default: true
+      runner:
+        description: 'macOS runner (Intel cross-builds arm64; use it when arm64 runners are scarce)'
+        type: choice
+        default: 'macos-15'
+        options:
+          - macos-15
+          - macos-26
+          - macos-15-intel
 
 permissions:
   contents: read
@@ -122,9 +130,9 @@ jobs:
           retention-days: 3
 
   companion:
-    name: macOS Companion (arm64)
+    name: macOS Companion (arm64 on ${{ inputs.runner }})
     needs: [source, modules]
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner }}
     env:
       CMAKE_OSX_ARCHITECTURES: 'arm64'
       CMAKE_OSX_DEPLOYMENT_TARGET: '12.0'
