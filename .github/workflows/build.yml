@@ -203,8 +203,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The tip of the branch, not the commit the run started from: another
+      # run may have updated the cask since
       - name: Check out the tap
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }}
 
       - name: Download DMG
         uses: actions/download-artifact@v8
