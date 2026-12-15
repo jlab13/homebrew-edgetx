@@ -56,7 +56,9 @@ gh workflow run build.yml -R jlab13/homebrew-edgetx \
 
 It builds the WASM simulator modules of every radio in `fw.json` on Linux
 runners, then Companion on a `macos-15` runner with EdgeTX's own build actions
-(Qt 6.9.3, SDL3 with sdl2-compat), checks that the bundle is arm64 and holds
-the simulators, publishes `v<version>` with the DMG and updates
+(Qt 6.9.3, SDL3 with sdl2-compat). Qt, SDL and rs-dfu come as universal
+binaries, so `scripts/thin-dmg.sh` strips x86_64 from every file of the app
+and re-signs it (about 40% smaller). The workflow then checks that the bundle
+is arm64 only and holds the simulators, publishes `v<version>` with the DMG and updates
 `Casks/edgetx-companion.rb`. With `publish` off it only leaves the DMG as a
 workflow artifact.

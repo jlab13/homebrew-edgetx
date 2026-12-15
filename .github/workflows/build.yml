@@ -150,28 +150,42 @@ jobs:
           os: 'macos'
           qt-arch: 'clang_64'
 
-      - name: Check the bundle
+      - name: Check out the tap
+        uses: actions/checkout@v7
+        with:
+          path: tap
+
+      # Qt, SDL and rs-dfu come universal: keep only arm64
+      - name: Thin the bundle to arm64
         shell: bash
         env:
           VERSION: ${{ needs.source.outputs.version }}
         run: |
           dmgs=(output/*.dmg)
           [[ ${#dmgs[@]} -eq 1 && -f "${dmgs[0]}" ]] || { echo "::error::Expected one DMG in output/"; ls -la output; exit 1; }
+          mkdir -p release
+          tap/scripts/thin-dmg.sh "${dmgs[0]}" "release/edgetx-companion-${VERSION}-arm64.dmg" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the bundle
+        shell: bash
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
           mnt=$(mktemp -d)
-          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "${dmgs[0]}"
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "release/edgetx-companion-${VERSION}-arm64.dmg"
           app=$(find "$mnt" -maxdepth 1 -name 'EdgeTX Companion *.app' | head -n1)
-          exe="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
-          archs=$(lipo -archs "$exe")
+          not_arm64=0
+          while IFS= read -r -d '' f; do
+            archs=$(lipo -archs "$f" 2>/dev/null) || continue
+            [[ "$archs" == "arm64" ]] || { echo "::error::${f#$app/}: ${archs}"; not_arm64=$((not_arm64 + 1)); }
+          done < <(find "$app" -type f -print0)
           modules=$(find "$app" -name '*.wasm' | wc -l | tr -d ' ')
           radios=$(jq '[.targets[]] | length' fw.json)
-          echo "App: $(basename "$app"), archs: ${archs}, WASM modules: ${modules} of ${radios} radios"
-          echo "$(basename "$app"): ${archs}, ${modules} simulator modules" >> "$GITHUB_STEP_SUMMARY"
+          echo "$(basename "$app"): arm64 only, ${modules} simulator modules for ${radios} radios" | tee -a "$GITHUB_STEP_SUMMARY"
           codesign --verify --deep --strict "$app"
           hdiutil detach -quiet "$mnt"
-          [[ "$archs" == "arm64" ]] || { echo "::error::Expected an arm64 binary, got: ${archs}"; exit 1; }
+          [[ "$not_arm64" -eq 0 ]] || { echo "::error::${not_arm64} files are not arm64-only"; exit 1; }
           [[ "$modules" -gt 0 ]] || { echo "::error::No simulator modules in the bundle"; exit 1; }
-          mkdir -p release
-          mv "${dmgs[0]}" "release/edgetx-companion-${VERSION}-arm64.dmg"
 
       - name: Archive DMG
         uses: actions/upload-artifact@v7
