@@ -137,6 +137,10 @@ jobs:
       CMAKE_OSX_ARCHITECTURES: 'arm64'
       CMAKE_OSX_DEPLOYMENT_TARGET: '12.0'
       EDGETX_VERSION_SUFFIX: ${{ needs.source.outputs.short }}
+      # WAMR picks its target from the host CPU: an Intel runner would build
+      # the x86_64 assembly into the arm64 app. tools/build-companion.sh
+      # passes COMMON_OPTIONS on to CMake.
+      COMMON_OPTIONS: '-DWAMR_BUILD_TARGET=AARCH64'
     steps:
       - name: Check out EdgeTX
         uses: actions/checkout@v7
