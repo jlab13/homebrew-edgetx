@@ -29,9 +29,9 @@ xattr -dr com.apple.quarantine "/Applications/EdgeTX Companion 3.1.app"
 ## What is built
 
 For now the builds come from the branch
-[`feat/cpn-color-scheme`](https://github.com/jlab13/edgetx/tree/feat/cpn-color-scheme)
-of the fork [jlab13/edgetx](https://github.com/jlab13/edgetx), which adds to
-upstream EdgeTX:
+[`integration/companion`](https://github.com/jlab13/edgetx/tree/integration/companion)
+of the fork [jlab13/edgetx](https://github.com/jlab13/edgetx). It is
+upstream EdgeTX plus the changes proposed upstream in separate pull requests:
 
 - a fix for native dialogs crashing and menu checkmarks disappearing on
   macOS 27 with decimal-comma locales (e.g. Ukrainian, German);
@@ -51,7 +51,7 @@ workflow), or:
 
 ```sh
 gh workflow run build.yml -R jlab13/homebrew-edgetx \
-  -f repository=jlab13/edgetx -f ref=feat/cpn-color-scheme
+  -f repository=jlab13/edgetx -f ref=integration/companion
 ```
 
 It builds the WASM simulator modules of every radio in `fw.json` on Linux

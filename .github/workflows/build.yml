@@ -17,7 +17,7 @@ on:
       ref:
         description: 'Branch, tag or commit'
         required: true
-        default: 'feat/cpn-color-scheme'
+        default: 'integration/companion'
       publish:
         description: 'Publish a release and update the cask'
         type: boolean
