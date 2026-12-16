@@ -10,8 +10,8 @@
 # so Gatekeeper would refuse to open it; postflight clears the quarantine flag
 # that the download put on it.
 cask "edgetx-companion" do
-  version "3.1.0-262401d"
-  sha256 "d9a26213e9297d5385e543e881f2d6ff40e675498dfcbb0d9b9e4b58b0a2c421"
+  version "3.1.0-62891a0"
+  sha256 "9e2d9bd3715aa14ca931069f587b7ffcb82bfdb3e0c1a0c2bbca64ef50eb3822"
 
   url "https://github.com/jlab13/homebrew-edgetx/releases/download/v#{version}/edgetx-companion-#{version}-arm64.dmg"
   name "EdgeTX Companion"
